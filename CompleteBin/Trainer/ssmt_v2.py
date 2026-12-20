@@ -51,7 +51,11 @@ class SelfSupervisedMethodsTrainer(object):
         layers=4,
         seed: int = 2048,
         use_pretrained: bool = True,
+        multik_tokens: int = 10,
+        cpu_dataloader_workers: int = 16,
+        seed_dataloader_workers: bool = False,
     ) -> None:
+        self.multik_tokens = int(multik_tokens)
         self.emb_output_folder = emb_output_folder
         self.model_save_folder = model_save_folder
         self.train_epoch = train_epoch
@@ -102,6 +106,7 @@ class SelfSupervisedMethodsTrainer(object):
             layers=layers,
             num_classes=num_classes,
             use_pretrained=use_pretrained,
+            multik_tokens=self.multik_tokens,
         ).to(device)
 
         model.load_weight_for_model(pretrain_model_weight_path)
@@ -135,18 +140,18 @@ class SelfSupervisedMethodsTrainer(object):
         )
 
         # ── device-dependent DataLoader settings ─────────────────
-        # CPU training: set num_workers=0 and pin_memory=False to avoid
-        # fork-based COW memory explosion (each worker copies the full
-        # training-data backing store, which can reach 60–100 GB for
-        # large multi-sample datasets).
+        # CPU training: default to 16 worker processes. Setting
+        # --cpu-dataloader-workers 0 falls back to loading batches in the main
+        # process. pin_memory=False avoids pinning large CPU-side batches.
         # GPU training: keep the original behaviour (user-specified
         # workers + pin_memory).
         if device is not None and (device == "cpu" or not device.startswith("cuda")):
-            effective_workers = 0
+            effective_workers = int(cpu_dataloader_workers) if cpu_dataloader_workers else 0
             use_pin_memory = False
             logger.warning(
-                "--> CPU mode detected: setting DataLoader num_workers=0 and "
-                "pin_memory=False to avoid fork-based COW memory explosion."
+                "--> CPU mode detected: DataLoader num_workers=%s and "
+                "pin_memory=False (use --cpu-dataloader-workers to change it; "
+                "large values raise fork-based COW memory use).", effective_workers
             )
         else:
             effective_workers = dataloader_workers
@@ -187,7 +192,8 @@ class SelfSupervisedMethodsTrainer(object):
                                             N50,
                                             batch_size,
                                             train_valid_test="train",
-                                            dropout_p=drop_p)
+                                            dropout_p=drop_p,
+                                            multik_tokens=self.multik_tokens)
         # prefetch_factor is only valid when num_workers > 0
         _prefetch = 2 if effective_workers > 0 else None
         self.training_loader = DataLoader(self.training_set,
@@ -197,10 +203,10 @@ class SelfSupervisedMethodsTrainer(object):
                                           sampler=sampler,
                                           prefetch_factor=_prefetch,
                                           persistent_workers=False,
-                                          worker_init_fn=lambda worker_id: (
+                                          worker_init_fn=(lambda worker_id: (
                                               np.random.seed(seed + worker_id),
                                               random.seed(seed + worker_id)
-                                          ) if effective_workers > 0 else None,
+                                          )) if (effective_workers > 0 and seed_dataloader_workers) else None,
                                           drop_last=False)
         self.valid_set = TrainingDataset(data,
                                          data_name,
@@ -210,7 +216,8 @@ class SelfSupervisedMethodsTrainer(object):
                                          split_parts_list,
                                          N50,
                                          batch_size,
-                                         train_valid_test="valid")
+                                         train_valid_test="valid",
+                                         multik_tokens=self.multik_tokens)
         self.valid_loader = DataLoader(self.valid_set,
                                        batch_size,
                                        shuffle=False,
@@ -226,7 +233,8 @@ class SelfSupervisedMethodsTrainer(object):
                                            split_parts_list,
                                            N50,
                                            batch_size,
-                                           train_valid_test="test")
+                                           train_valid_test="test",
+                                           multik_tokens=self.multik_tokens)
         self.infer_loader = DataLoader(self.testing_set,
                                        batch_size,
                                        shuffle=False,
@@ -250,6 +258,7 @@ class SelfSupervisedMethodsTrainer(object):
             log_every_n_steps=log_every_n_steps,
             seq_length=seq_length,
             use_pretrained=use_pretrained,
+            multik_tokens=self.multik_tokens,
         )
         self.loss_record = {}
 
@@ -268,7 +277,8 @@ class SelfSupervisedMethodsTrainer(object):
                 min_epoch = epoc
                 min_loss = loss
         if min_epoch_set is None:
-            min_epoch_set = min_epoch
+            # 若验证记录为空（例如关闭或稀疏了验证），直接用最后一轮。
+            min_epoch_set = min_epoch if min_epoch > 0 else self.train_epoch
         logger.info(f"--> The best epoch is {min_epoch_set}, the loss of it is {min_loss}.")
         self.trainer.inference(
             self.infer_loader,

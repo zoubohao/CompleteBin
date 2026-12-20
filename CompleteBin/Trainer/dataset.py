@@ -15,6 +15,7 @@ from CompleteBin.DataProcess.data_utils import get_features_of_one_seq
 from CompleteBin.logger import get_logger
 from CompleteBin.Seqs.seq_utils import (generate_feature_mapping_reverse, random_generate_view, sampleSeqFromFasta)
 from CompleteBin.DataProcess.data_utils import split_seq_randomly
+from CompleteBin.DataProcess.multik_features import view_extras, use_multik
 
 
 logger = get_logger()
@@ -207,8 +208,10 @@ class TrainingDataset(Dataset):
                  N50,
                  batch_size,
                  train_valid_test: str = None,
-                 dropout_p=0.2) -> None:
+                 dropout_p=0.2,
+                 multik_tokens: int = 10) -> None:
         super().__init__()
+        self.multik_tokens = int(multik_tokens)
         self.n_view = n_views
         assert n_views >= 3, ValueError(f"The number of n_views must bigger or equal with 3.")
         self.N50 = N50
@@ -279,22 +282,32 @@ class TrainingDataset(Dataset):
         #     cur_view_seq = sequence_data_augmentation(cur_view_seq)
         # bp array
         cur_bp_array_list = cov_bp_array_list[:, start_i: end_i]
-        return get_features_of_one_seq(cur_view_seq,
-                                       cur_bp_array_list,
-                                       self.count_kmer,
-                                       self.count_kmer_dict_rev,
-                                       self.count_nr_feature_rev,
-                                       self.split_parts_list,
-                                       self.min_contig_len)
+        out = get_features_of_one_seq(cur_view_seq,
+                                      cur_bp_array_list,
+                                      self.count_kmer,
+                                      self.count_kmer_dict_rev,
+                                      self.count_nr_feature_rev,
+                                      self.split_parts_list,
+                                      self.min_contig_len)
+        if use_multik(self.multik_tokens):
+            return tuple(out) + (view_extras(cur_view_seq, cur_bp_array_list,
+                                             self.min_contig_len,
+                                             cur_bp_array_list.shape[0], self.multik_tokens),)
+        return out
 
     def get_view(self, sub_seq, sub_cov_bp_array_list):
-        return get_features_of_one_seq(sub_seq,
-                                       sub_cov_bp_array_list,
-                                       self.count_kmer,
-                                       self.count_kmer_dict_rev,
-                                       self.count_nr_feature_rev,
-                                       self.split_parts_list,
-                                       self.min_contig_len)
+        out = get_features_of_one_seq(sub_seq,
+                                      sub_cov_bp_array_list,
+                                      self.count_kmer,
+                                      self.count_kmer_dict_rev,
+                                      self.count_nr_feature_rev,
+                                      self.split_parts_list,
+                                      self.min_contig_len)
+        if use_multik(self.multik_tokens):
+            return tuple(out) + (view_extras(sub_seq, sub_cov_bp_array_list,
+                                             self.min_contig_len,
+                                             sub_cov_bp_array_list.shape[0], self.multik_tokens),)
+        return out
     # 每条 view 是一个 4 元组：
     #   seq_rad_tokens          [6, 136]  4-mer 组成向量（白化已删除）
     #   mean_tokens             [6, B]
@@ -307,8 +320,14 @@ class TrainingDataset(Dataset):
         # (deepurify_nparray, seq_kmer_freq, cov_kmer_freq, mean_val, std_val)]
         (ori_seq, cov_bp_array_list, seq_rad_tokens,
          mean_tokens, std_tokens, whole_bp_cov_tnf_array) = self.data[index]
-        ori_view_tuple = (seq_rad_tokens,
-                          mean_tokens, std_tokens, whole_bp_cov_tnf_array)
+        if use_multik(self.multik_tokens):
+            ori_extras = view_extras(ori_seq, cov_bp_array_list, self.min_contig_len,
+                                     cov_bp_array_list.shape[0], self.multik_tokens)
+            ori_view_tuple = (seq_rad_tokens, mean_tokens, std_tokens,
+                              whole_bp_cov_tnf_array, ori_extras)
+        else:
+            ori_view_tuple = (seq_rad_tokens,
+                              mean_tokens, std_tokens, whole_bp_cov_tnf_array)
         l, _ = seq_rad_tokens.shape
         # whole_bp_cov_tnf_array_shape = whole_bp_cov_tnf_array.shape
         # for differnet cases
@@ -318,17 +337,21 @@ class TrainingDataset(Dataset):
             n_views_info = split_seq_randomly(ori_seq, self.min_contig_len, n_views=self.n_view - 1)
             # n_views_info.append(generate_view_with_fixed_len(ori_seq, self.min_contig_len + 20))
             for sub_seq, start_i, end_i in n_views_info:
+                cur_view = self.get_view(sub_seq, cov_bp_array_list[:, start_i: end_i])
                 (cur_seq_rad_tokens, cur_mean_tokens,
-                 cur_std_tokens, cur_whole_bp_cov_tnf_array) = \
-                    self.get_view(sub_seq, cov_bp_array_list[:, start_i: end_i])
+                 cur_std_tokens, cur_whole_bp_cov_tnf_array) = cur_view[:4]
                 if random.random() < 0.25:
                     mask = np.array(np.random.random(size=[l, 1]) > self.dropout_p, dtype=np.float32)
                     cur_seq_rad_tokens = cur_seq_rad_tokens * mask
                     cur_mean_tokens = cur_mean_tokens * mask
                     cur_std_tokens = cur_std_tokens * mask
-                n_view_list.append((cur_seq_rad_tokens,
-                                    cur_mean_tokens, cur_std_tokens,
-                                    cur_whole_bp_cov_tnf_array))
+                if use_multik(self.multik_tokens):
+                    n_view_list.append((cur_seq_rad_tokens, cur_mean_tokens, cur_std_tokens,
+                                        cur_whole_bp_cov_tnf_array, cur_view[4]))
+                else:
+                    n_view_list.append((cur_seq_rad_tokens,
+                                        cur_mean_tokens, cur_std_tokens,
+                                        cur_whole_bp_cov_tnf_array))
             return n_view_list
         elif self.train_valid_test.lower() == "valid":
             return [ori_view_tuple] + [self.generate_view(ori_seq, cov_bp_array_list, index),

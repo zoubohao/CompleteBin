@@ -262,8 +262,10 @@ class Trainer(object):
                  log_every_n_steps: int = 10,
                  seq_length=7,
                  use_pretrained: bool = True,
+                 multik_tokens: int = 10,
                  ):
         self.device = device
+        self.multik_tokens = int(multik_tokens)
         self.dropout = dropout
         self.model = model.to(device)
         self.optimizer = optimizer
@@ -293,8 +295,12 @@ class Trainer(object):
         mean_tokens_n_views = []
         std_tokens_n_views = []
         whole_bp_cov_tnf_array_n_views = []
-        for i, (cur_seq_rad_tokens, cur_mean_tokens,
-                cur_std_tokens, cur_whole_bp_cov_tnf_array) in enumerate(n_views_tuple_list):
+        extras_n_views = []
+        for i, view in enumerate(n_views_tuple_list):
+            (cur_seq_rad_tokens, cur_mean_tokens,
+             cur_std_tokens, cur_whole_bp_cov_tnf_array) = view[:4]
+            if len(view) > 4:
+                extras_n_views.append(view[4])
             seq_rad_tokens_n_views.append(cur_seq_rad_tokens)  # [bs, views]
             mean_tokens_n_views.append(cur_mean_tokens)
             std_tokens_n_views.append(cur_std_tokens)
@@ -317,6 +323,21 @@ class Trainer(object):
         assert len(mean_tokens_n_views.shape) == 3 and len(std_tokens_n_views.shape) == 3, \
             ValueError(
                 f"The dim mean_input is {mean_tokens_n_views.shape}, The dim std_inputs is {std_tokens_n_views.shape}. One of them not equal with 2.")
+        if extras_n_views and len(extras_n_views) == len(n_views_tuple_list):
+            from CompleteBin.DataProcess.multik_features import K3_DIM, K5_DIM, N_SEG, use_seg5
+            extras = torch.cat([torch.as_tensor(e) for e in extras_n_views], dim=0) \
+                .to(torch.float32).to(self.device, non_blocking=True)
+            num_bam = mean_tokens_n_views.shape[-1]
+            n = extras.shape[0]
+            i_mean = K3_DIM + K5_DIM + N_SEG * (136 + K3_DIM)
+            if use_seg5(getattr(self, "multik_tokens", 14)):
+                i_mean += N_SEG * K5_DIM
+            seg_mean = extras[:, i_mean:i_mean + N_SEG * num_bam].view(n, N_SEG, num_bam) / self.max_cov_mean_1
+            seg_std = extras[:, i_mean + N_SEG * num_bam:].view(n, N_SEG, num_bam) / self.max_cov_std
+            extras = torch.cat([extras[:, :i_mean], seg_mean.reshape(n, -1),
+                                seg_std.reshape(n, -1)], dim=1)
+            return (seq_rad_tokens_n_views, mean_tokens_n_views, std_tokens_n_views,
+                    whole_bp_cov_tnf_inputs, extras)
         return (seq_rad_tokens_n_views,
                 mean_tokens_n_views, std_tokens_n_views, whole_bp_cov_tnf_inputs)
 
@@ -334,10 +355,11 @@ class Trainer(object):
             for n_views_tuple_list in tqdm(train_loader):
                 n_views = len(n_views_tuple_list)
                 assert n_views == self.n_views, ValueError(f"Views number is not equal with each other. {n_views}, {self.n_views}")
+                model_inputs = self.get_model_inputs(n_views_tuple_list)
                 (seq_rad_tokens_n_views,
                  mean_tokens_n_views, std_tokens_n_views,
-                 whole_bp_cov_tnf_inputs) = \
-                    self.get_model_inputs(n_views_tuple_list)
+                 whole_bp_cov_tnf_inputs) = model_inputs[:4]
+                extras_n_views = model_inputs[4] if len(model_inputs) > 4 else None
                 # ============ multi-res forward passes ... ============
                 self.optimizer.zero_grad()
                 with torch.amp.autocast("cuda"):
@@ -346,7 +368,7 @@ class Trainer(object):
                         mean_tokens_n_views,
                         std_tokens_n_views,
                         whole_bp_cov_tnf_inputs,
-                        n_views)
+                        n_views, extras_n_views)
 
                     sg_mask = build_same_genome_mask(
                         seq_taxon_enc[:self.batch_size],
@@ -413,13 +435,15 @@ class Trainer(object):
         with torch.no_grad():
             for n_views_tuple_list, _ in tqdm(valid_loader):
                 n_views = len(n_views_tuple_list)
+                model_inputs = self.get_model_inputs(n_views_tuple_list)
                 (seq_rad_tokens_n_views,
                  mean_tokens_n_views, std_tokens_n_views,
-                 whole_bp_cov_tnf_inputs) = \
-                    self.get_model_inputs(n_views_tuple_list)
+                 whole_bp_cov_tnf_inputs) = model_inputs[:4]
+                extras_n_views = model_inputs[4] if len(model_inputs) > 4 else None
                 # ============ multi-res forward passes ... ============
                 simclr_emb_contrast, _, _ = self.model.forward(seq_rad_tokens_n_views,
-                                                               mean_tokens_n_views, std_tokens_n_views, whole_bp_cov_tnf_inputs, n_views)
+                                                               mean_tokens_n_views, std_tokens_n_views,
+                                                               whole_bp_cov_tnf_inputs, n_views, extras_n_views)
                 # Take only token 0 (fused k-mer+coverage): first n_views*bs rows
                 # Model output layout: [n_views * seq_length * bs, feature_dim]
                 #   [: n_views*bs]        = token 0 (fused k-mer+coverage)
@@ -483,13 +507,15 @@ class Trainer(object):
         simclr_contigname2emb_norm_ndarray = {}
         with torch.no_grad():
             for n_views_tuple_list, contigname_file_list in tqdm(infer_loader):
+                model_inputs = self.get_model_inputs(n_views_tuple_list)
                 (seq_rad_tokens_n_views,
                  mean_tokens_n_views, std_tokens_n_views,
-                 whole_bp_cov_tnf_inputs) = \
-                    self.get_model_inputs(n_views_tuple_list)
+                 whole_bp_cov_tnf_inputs) = model_inputs[:4]
+                extras_n_views = model_inputs[4] if len(model_inputs) > 4 else None
                 # ============ multi-res forward passes ... ============
                 simclr_emb, bs, _ = self.model.forward(seq_rad_tokens_n_views,
-                                                       mean_tokens_n_views, std_tokens_n_views, whole_bp_cov_tnf_inputs, 1)
+                                                       mean_tokens_n_views, std_tokens_n_views,
+                                                       whole_bp_cov_tnf_inputs, 1, extras_n_views)
                 simclr_emb = simclr_emb[0: bs]
                 for i in range(len(contigname_file_list)):
                     prefix, suffix = os.path.splitext(contigname_file_list[i])

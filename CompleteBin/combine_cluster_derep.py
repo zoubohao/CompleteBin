@@ -96,7 +96,7 @@ def selected_recluster_contigs(
     # ["HighQuality", "MediumQuality", "LowQuality"]
     binned_contigs = set()
     all_contigs = set(all_contigname2seq.keys())
-    files = os.listdir(bin_output_folder_path)
+    files = sorted(os.listdir(bin_output_folder_path))
     copy_list = []
     bins_metainfo, h, m, l = readMetaInfo(os.path.join(bin_output_folder_path, "MetaInfo.tsv"), 2, 3)
     for file in files:

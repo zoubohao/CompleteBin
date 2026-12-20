@@ -1,4 +1,4 @@
-# Reference environment for CompleteBin 1.2.3.6.
+# Reference environment for CompleteBin 1.2.3.7.
 #
 # Every entry is pinned with "==", not "=" or ">=". The scientific stack here is
 # a coupled set: a ranged requirement lets the solver pick a newer numpy / scipy
@@ -6,9 +6,15 @@
 # older ABI, or that silently changes numerics. The versions below are exactly
 # the ones this release was validated against.
 #
-# Split mirrors how the environment was actually built: conda supplies the
-# interpreter, the NumPy/SciPy/sklearn trio, and the five bioinformatics
-# programs; PyTorch, pysam and the graph libraries were installed with pip.
+# One exception: python is a range (>=3.9,<3.10). An exact python pin would have
+# to be 3.9.25, which only exists in Anaconda's defaults channel (conda-forge's
+# 3.9 series tops out at 3.9.23, and 3.9.23 needs libzlib>=1.3.1 while dashing
+# 0.4.0 requires zlib<1.3); the solver picks 3.9.19 (issue #1).
+#
+# Split mirrors the conda package (see conda-recipe/completebin/meta.yaml and
+# `completebin-pip-deps`): conda supplies the interpreter, the NumPy / SciPy /
+# scikit-learn trio, pysam, hnswlib and the five bioinformatics programs;
+# PyTorch and the graph libraries are installed with pip.
 #
 #     conda env create -f completebin-conda-env.yml
 #     conda activate completebin
@@ -21,11 +27,13 @@ channels:
 
 dependencies:
   # interpreter and numerics
-  - python ==3.9.25
+  - python >=3.9,<3.10
   - numpy ==1.23.5
   - pandas ==1.4.0
   - scipy ==1.8.0
   - scikit-learn ==0.23.2
+  - pysam ==0.22.1
+  - hnswlib ==0.8.0
   - tqdm ==4.67.1
 
   # external programs called as subprocesses
@@ -38,13 +46,12 @@ dependencies:
   - fraggenescan ==1.32
   - skani ==0.3.2
 
-  # installed with pip in the reference environment
+  # the five pip-side packages, same list as `completebin-pip-deps`
+  # (CompleteBin/pip_deps.py: PIP_REQUIREMENTS)
   - pip
   - pip:
       - torch==2.8.0
-      - pysam==0.22.1
-      - hnswlib==0.8.0
-      - igraph==1.0.0
+      - python-igraph==1.0.0
       - leidenalg==0.12.0
       - psutil==7.2.2
       - faiss-cpu==1.8.0

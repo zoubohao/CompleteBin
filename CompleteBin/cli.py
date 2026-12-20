@@ -166,6 +166,32 @@ def build_parser() -> argparse.ArgumentParser:
              "See scripts/grid_reform_run_20261001/IMPROVEMENT.md. (default: true)",
     )
     execution.add_argument(
+        "--reuse", type=parse_bool, default=False, metavar="BOOL",
+        help="Whether to enable the post-Galah reuse_contig deduplication "
+             "(only used by the ensemble clustering scheme). Accepts true/false.\n"
+             "  true: post_galah_dedup only removes redundant low-completeness "
+             "containment duplicates, so contigs may still be shared across bins.\n"
+             "  false (DEFAULT): contig_level_dedup removes duplicate contigs so "
+             "each contig belongs to at most one bin. (default: false)",
+    )
+    execution.add_argument(
+        "--multik-tokens", "--multik_tokens", dest="multik_tokens", type=int,
+        choices=(9, 10, 14), default=10,
+        help="Token layout for the contrastive model.\n"
+             "  9: the original 9-token layout of the released code.\n"
+             "  10 (DEFAULT): 3 whole-contig tokens (k=4/3/5) + 6 segment tokens "
+             "(each of the 3 segments carries its own k=4 and k=3 composition) + a "
+             "taxon token.\n"
+             "  14: additionally 3 segment k=5 tokens and 1 pure-coverage token.",
+    )
+    execution.add_argument(
+        "--cpu-dataloader-workers", dest="cpu_dataloader_workers", type=non_negative_integer,
+        default=16, metavar="N",
+        help="DataLoader worker processes for CPU training. 16 (default) loads "
+             "batches with 16 worker processes; 0 keeps the historical behaviour "
+             "of loading batches in the main process.",
+    )
+    execution.add_argument(
         "--pretrain-model-weight", dest="pretrain_model_weight_path", default=None,
         metavar="PTH",
         help="Path to the pretrained checkpoint to use. Defaults to "
@@ -240,6 +266,7 @@ def print_dry_run(args: argparse.Namespace) -> None:
     print(f"  leiden_seed: {args.leiden_seed}")
     print(f"  ensemble_clustering: {args.ensemble_clustering}"
           f"{'' if args.ensemble_clustering else '  (improved H1 scheme, see IMPROVEMENT.md)'}")
+    print(f"  reuse: {args.reuse}")
 
 
 # Runtime packages that CompleteBin imports but does not declare on PyPI.
@@ -357,6 +384,9 @@ def main() -> None:
         # CLI 默认 True = 走原始 ensemble 方案（round-1 → round-2 → Galah → 去重 → round-3）。
         # `binning_with_all_steps` 的函数默认值也是 True，两边一致。
         ensemble_clustering=args.ensemble_clustering,
+        reuse_contig=args.reuse,
+        multik_tokens=args.multik_tokens,
+        cpu_dataloader_workers=args.cpu_dataloader_workers,
     )
 
 

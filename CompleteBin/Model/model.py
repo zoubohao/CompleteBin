@@ -10,6 +10,7 @@ from CompleteBin.Model.layers import (
     MLP,
     CompleteBinBaseModel,   # 用于 pretrain_model，保持不变
 )
+from CompleteBin.DataProcess.multik_features import use_multik
 from CompleteBin.logger import get_logger
 
 logger = get_logger()
@@ -30,7 +31,8 @@ class CompleteBinModel(nn.Module):
                  hidden_dim=512,
                  layers=4,
                  num_classes=15324,
-                 use_pretrained: bool = True) -> None:
+                 use_pretrained: bool = True,
+                 multik_tokens: int = 10) -> None:
         """kmer_dim       : token 宽度，原始 k-mer 组成（4-mer → 136 类）。
         whole_kmer_dim : coverage 分箱那一路用的宽度，同样是原始 k-mer 宽度。
         """
@@ -70,6 +72,28 @@ class CompleteBinModel(nn.Module):
         self.null_taxon_token = nn.Parameter(torch.zeros(1, 1, hidden_dim))
 
         self.projector_simclr = nn.Linear(hidden_dim, feature_dim, bias=False).to(device)
+
+        # 多 k 布局（段级组成 + 学习式合并 + 每层直连残差）所需的模块。
+        # 必须放在原构造函数所有模块之后创建：这样原有参数的随机初始化序列不受影响，
+        # 与早期用运行时补丁版本训练出的权重逐位一致。multik_tokens=9 表示原始 9-token 布局。
+        self.multik_tokens = int(multik_tokens)
+        if use_multik(self.multik_tokens):
+            from CompleteBin.DataProcess.multik_features import K3_DIM, K5_DIM
+            self.multik_W3 = nn.Linear(K3_DIM, hidden_dim, bias=False).to(device)
+            self.multik_W5 = nn.Linear(K5_DIM, hidden_dim, bias=False).to(device)
+            # 早期补丁版在这里还建了一个 3→768 的投影（GC/skew/长度用，后来不用了）。
+            # 保留它的创建，是为了让随后 pool 的随机初始化与补丁版完全同序列。
+            self.multik_W3d = nn.Linear(3, hidden_dim, bias=False).to(device)
+            _pool = nn.Sequential(nn.Linear(hidden_dim, hidden_dim),
+                                  nn.SiLU(),
+                                  nn.Linear(hidden_dim, 1, bias=False))
+            nn.init.zeros_(_pool[-1].weight)   # 起点等于对所有 token 取平均
+            self.multik_pool = _pool.to(device)
+            self.multik_alpha = nn.Parameter(torch.ones(layers, device=device))
+            # 早期补丁版在 pool 之后还建了这一个投影（曾用于辅助损失的槽位打分，现已不用）。
+            # 保留它有两个作用：一是让随机数消耗与补丁版完全一致（进而训练轨迹逐位相同），
+            # 二是让补丁版存下的检查点能以“零缺失键”加载进来。
+            self.multik_slot_proj = nn.Linear(hidden_dim, feature_dim, bias=False).to(device)
 
     def train(self, mode: bool = True):
         """Keep the frozen pretrained encoder in eval mode.
@@ -136,8 +160,64 @@ class CompleteBinModel(nn.Module):
     # mean_tokens shape: (5, 2) for 2 bam files
     # std_tokens shape: (5, 2)
     # whole bp_ cov_ tnf_array shape: (2, 136)
+
+    @staticmethod
+    def _rmsnorm(x: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
+        """只按均方根缩放的归一化，用来给每层残差提供一个稳定尺度的输入副本。"""
+        return x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + eps)
+
+    def _split_multik_extras(self, extras: torch.Tensor, num_bam: int):
+        """把打平的段级特征拆回各段。
+
+        布局：[整条 3-mer | 整条 5-mer | 三段 4-mer | 三段 3-mer
+               | (14 个布局才有：三段 5-mer) | 三段覆盖度均值 | 三段覆盖度标准差]
+        """
+        from CompleteBin.DataProcess.multik_features import (K3_DIM, K4_DIM, K5_DIM,
+                                                             N_SEG, use_seg5)
+        n = extras.shape[0]
+        i = 0
+        comp3 = extras[:, i:i + K3_DIM]; i += K3_DIM
+        comp5 = extras[:, i:i + K5_DIM]; i += K5_DIM
+        c4 = extras[:, i:i + N_SEG * K4_DIM].view(n, N_SEG, K4_DIM); i += N_SEG * K4_DIM
+        c3 = extras[:, i:i + N_SEG * K3_DIM].view(n, N_SEG, K3_DIM); i += N_SEG * K3_DIM
+        c5 = None
+        if use_seg5(self.multik_tokens):
+            c5 = extras[:, i:i + N_SEG * K5_DIM].view(n, N_SEG, K5_DIM); i += N_SEG * K5_DIM
+        mean = extras[:, i:i + N_SEG * num_bam].view(n, N_SEG, num_bam); i += N_SEG * num_bam
+        std = extras[:, i:i + N_SEG * num_bam].view(n, N_SEG, num_bam)
+        return comp3, comp5, c4, c3, c5, mean, std
+
+    def _build_multik_tokens(self, extras, num_bam, train_tokens, cov_mean_fea_enc, cov_mean_linear,
+                             cov_std_fea_enc, cov_std_linear, pure_cov_token, seq_taxon_enc):
+        """拼出多 k 布局的 token。
+
+        10 个：整条 k=4/3/5 + 三段 k=4 + 三段 k=3 + taxon；
+        14 个：再加三段 k=5 和一个纯覆盖度 token。
+        """
+        comp3, comp5, seg_c4, seg_c3, seg_c5, seg_mean, seg_std = \
+            self._split_multik_extras(extras, num_bam)
+        whole_cov = [cov_mean_fea_enc[:, 0], cov_mean_linear[:, 0],
+                     cov_std_fea_enc[:, 0], cov_std_linear[:, 0]]
+        tk0 = self.token_proj(torch.cat([train_tokens[:, 0]] + whole_cov, dim=-1))
+        tk1 = self.token_proj(torch.cat([self.multik_W3(comp3)] + whole_cov, dim=-1))
+        tk2 = self.token_proj(torch.cat([self.multik_W5(comp5)] + whole_cov, dim=-1))
+        seg_cov = [self.cov_mean_model(seg_mean), self.cov_mean_linear(seg_mean),
+                   self.cov_std_model(seg_std), self.cov_std_linear(seg_std)]
+        seg_parts = [
+            self.token_proj(torch.cat([self.train_model.get_token_proj(seg_c4)] + seg_cov, dim=-1)),
+            self.token_proj(torch.cat([self.multik_W3(seg_c3)] + seg_cov, dim=-1)),
+        ]
+        if seg_c5 is not None:
+            seg_parts.append(self.token_proj(torch.cat([self.multik_W5(seg_c5)] + seg_cov, dim=-1)))
+        parts = [tk0[:, None], tk1[:, None], tk2[:, None], torch.cat(seg_parts, dim=1)]
+        if seg_c5 is not None:
+            parts.append(pure_cov_token)
+        parts.append(seq_taxon_enc)
+        return torch.cat(parts, dim=1)
+
     def forward(self, seq_rad_tokens_n_views,
-                mean_tokens_n_views, std_tokens_n_views, whole_bp_cov_tnf_inputs, n_views):
+                mean_tokens_n_views, std_tokens_n_views, whole_bp_cov_tnf_inputs, n_views,
+                extras=None):
         # get the seq taxon embedding from pretrain model (or learnable null token)
         if self.use_pretrained:
             with torch.no_grad():
@@ -165,6 +245,22 @@ class CompleteBinModel(nn.Module):
                                        cov_mean_fea_enc, cov_mean_linear, 
                                        cov_std_fea_enc, cov_std_linear], dim=-1)  # b, l, hidden_dim * 3
         seq_tokens_inputs = self.token_proj(seq_tokens_inputs)
+
+        if use_multik(self.multik_tokens) and extras is not None:
+            seq_tokens_inputs = self._build_multik_tokens(
+                extras, mean_tokens_n_views.shape[-1], train_tokens, cov_mean_fea_enc,
+                cov_mean_linear, cov_std_fea_enc, cov_std_linear, pure_cov_token, seq_taxon_enc)
+            b_n_view, _ = torch.flatten(whole_bp_cov_tnf_inputs, 1).shape
+            bs = b_n_view // n_views
+            h = seq_tokens_inputs + self.train_model.pos_embedding[:, 0: seq_tokens_inputs.shape[1]]
+            h_init = h
+            for li in range(len(self.train_model.transformer_model)):
+                h = self.train_model.transformer_model[li](h, None) \
+                    + self.multik_alpha[li] * self._rmsnorm(h_init)
+            weight = torch.softmax(self.multik_pool(h).squeeze(-1), dim=-1)
+            seq_fea_enc = (weight.unsqueeze(-1) * h).sum(dim=1)
+            all_info_seq = F.normalize(self.projector_simclr(seq_fea_enc))
+            return all_info_seq, bs, seq_taxon_enc.squeeze(1)
 
         whole_bp_cov_tnf_inputs = torch.flatten(whole_bp_cov_tnf_inputs, 1)
 

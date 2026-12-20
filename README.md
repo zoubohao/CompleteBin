@@ -8,7 +8,7 @@ and Leiden clustering, then polishes, dereplicates, and exports the final bins.
 The method is described in *Dynamic Contrastive Learning with Pretrained Deep
 Language Model Enhances Metagenome Binning for Contigs*.
 
-- **Version:** 1.2.3.6
+- **Version:** 1.2.3.7
 - **Python:** 3.9 or newer
 - **Platform:** Linux
 - **License:** MIT
@@ -17,36 +17,39 @@ Language Model Enhances Metagenome Binning for Contigs*.
 
 ## Installation
 
-CompleteBin is published on **anaconda.org as `csbhzou/completebin`**. There is no
-need to install from source or from PyPI.
+CompleteBin is published on **anaconda.org as `csbhzou/completebin`**, so a single
+`conda create` brings the code, the runtime stack and the five external programs.
 
 ### 1. Create an environment and install the package
 
 ```bash
 conda create -n completebin \
   -c csbhzou -c conda-forge -c bioconda \
-  "completebin=1.2.3.6=py_3"
+  "completebin=1.2.3.7=py_1"
 
 conda activate completebin      # required: the launcher resolves "python" from PATH
-completebin --version           # CompleteBin v1.2.3.6
+completebin --version           # CompleteBin v1.2.3.7
 ```
 
 To add it to an environment you already use, replace the first command with:
 
 ```bash
-conda install -c csbhzou -c conda-forge -c bioconda "completebin=1.2.3.6=py_3"
+conda install -c csbhzou -c conda-forge -c bioconda "completebin=1.2.3.7=py_1"
 ```
 
-`"completebin=1.2.3.6=py_3"` pins both the version and the build, which is what
-makes the install reproducible. Drop the `=py_3` suffix to let conda take the
-newest build of 1.2.3.6 instead.
+`"completebin=1.2.3.7=py_1"` pins both the version and the build, which is what
+makes the install reproducible. Drop the `=py_1` suffix to let conda take the
+newest build of 1.2.3.7 instead.
+
+The package requires `python >=3.9,<3.10` (a range, not an exact python pin), so
+the three channels above are enough: the `defaults` channel is not needed.
 
 The three channels are required, not optional:
 
 | Channel | Provides |
 |---|---|
 | `csbhzou` | `completebin` itself |
-| `conda-forge` | python 3.9.25, numpy, scipy, scikit-learn, pysam, hnswlib, tqdm |
+| `conda-forge` | python 3.9, numpy, scipy, scikit-learn, pysam, hnswlib, tqdm |
 | `bioconda` | prodigal, hmmer, fraggenescan, galah, skani |
 
 ### 2. Install the pip-side packages once
@@ -119,10 +122,10 @@ completebin -c contigs.fasta -b sample.sorted.bam \
 ## Database
 
 CompleteBin needs a data directory containing marker sets, HMM models, and the
-pretrained weights. **The database is distributed neither through conda nor
-through PyPI**: the pretrained checkpoint alone is 329 MB, and bundling it would
-add that to every environment while the database changes far less often than the
-code. It is published as a separate tarball on Google Drive.
+pretrained weights. **The database is not part of the conda package**: the
+pretrained checkpoint alone is 329 MB, and bundling it would add that to every
+environment while the database changes far less often than the code. It is
+published as a separate tarball on Google Drive.
 
 ### Download and unpack
 
@@ -266,6 +269,9 @@ interchangeable.
 | `--leiden-mode` | `fast` | `fast` uses adaptive early stopping; `accurate` converges fully. |
 | `--leiden-seed` | `42` | Random seed for the Leiden optimiser. Independent of the training seed, which is fixed at 2048. |
 | `--ensemble-clustering` | `true` | `true` (default) runs the original chain: round-1 grid, round-2 SCG re-clustering, Galah consensus, contig deduplication, round-3 k-means. `false` switches to the improved single-partition scheme (one partition chosen from the round-1 grid, coarse + fine filtering, k-means on the discarded contigs). |
+| `--reuse` | `false` | Post-Galah deduplication strategy (ensemble scheme only). `false` (default) uses `contig_level_dedup`, so each contig belongs to at most one bin; `true` runs `post_galah_dedup`, which only removes redundant low-completeness containment duplicates, so contigs may still be shared across bins. |
+| `--multik-tokens` | `10` | Token layout of the contrastive model: `9` is the original 9-token layout; `10` (default) uses three whole-contig tokens (k=4/3/5), six segment tokens (k=4 and k=3 per segment) and the taxon token; `14` additionally adds three segment k=5 tokens and one pure-coverage token. |
+| `--cpu-dataloader-workers` | `16` | DataLoader worker processes for CPU training. `0` keeps the previous behaviour of loading batches in the main process. |
 | `--step-num` | all stages | Run only stage `1`, `2`, or `3`. |
 | `--auto-disable-pretrain` | `true` | Skip the pretrained encoder automatically when input statistics suggest it would hurt. |
 | `--pretrain-model-weight` | `<db>/CheckPoint/pretrain_weight_ep127.pth` | Override the pretrained checkpoint. |
@@ -332,31 +338,37 @@ The docstring covers the full parameter set, including the split-workflow
 
 ---
 
-## What's new in 1.2.3.6
+## What's new in 1.2.3.7
 
-- Coverage profiling, contrastive training, clustering, and dereplication are
-  unchanged in interface but re-tuned internally; the pretrained checkpoint is
-  the epoch-127 model stored as `CheckPoint/pretrain_weight_ep127.pth`.
-- `--ensemble-clustering` defaults to **`true`**, i.e. the original chain
-  (round-1 Leiden grid, round-2 SCG re-clustering, Galah consensus, contig
-  deduplication, round-3 k-means). Pass `--ensemble-clustering false` to opt
-  into the improved single-partition scheme instead: one partition is chosen
-  from the round-1 grid by marker-gene and embedding-compactness scoring,
-  coarse- and fine-filtered, and the discarded contigs are re-clustered with
-  k-means, which trims the MAG count without losing high- and medium-quality
-  genomes.
-- `--leiden-seed` is a separate, exposed parameter; the training seed stays
-  fixed at 2048 for reproducibility.
-- **Distribution.** `conda install -c csbhzou -c conda-forge -c bioconda completebin`
-  is now the primary install path; the same code is also on PyPI
-  (`pip install completebin`, no hard dependencies — see below).
-- Packaging: the wheel declares no hard PyPI dependencies on purpose. The
-  scientific stack must come from conda (`completebin-conda-env.yml`), because
-  pip would upgrade or duplicate packages such as `scipy`, `scikit-learn`,
-  `numpy` and `torch` and break the environment. `pip install completebin[full]`
-  covers fresh non-conda environments, and `[faiss]` adds the optional exact-KNN
-  backend. A startup check now names any missing package and the conda command
-  that installs it, instead of failing with a bare `ModuleNotFoundError`.
+- **Multi-k token layout (`--multik-tokens {9,10,14}`, default `10`).** The
+  contrastive model now builds its tokens from segment-level composition:
+  three whole-contig tokens (k=4/3/5) and six segment tokens (each of the
+  three segments carries its own k=4 and k=3 composition), followed by the
+  taxon token (`10`). `14` additionally adds three segment k=5 tokens and one
+  pure-coverage token; `9` keeps the original 9-token layout of 1.2.3.6. New
+  module `CompleteBin/DataProcess/multik_features.py`; the model adds learned
+  token pooling and a per-layer residual (`multik_pool`, `multik_alpha`).
+- **CPU DataLoader workers (`--cpu-dataloader-workers`, default `16`).** CPU
+  training now loads batches with 16 worker processes by default; `0` keeps
+  the previous single-process loading.
+- **Deduplication switch (`--reuse`, default `false`).** `false` uses
+  `contig_level_dedup`, so each contig belongs to at most one bin; `true` runs
+  `post_galah_dedup`, which only removes redundant low-completeness containment
+  duplicates (contigs may still be shared across bins).
+- **Deterministic ordering.** The `os.listdir` calls that feed clustering and
+  dereplication output are sorted before use (the round-2 method list is
+  sorted before it is shuffled), so the same seed and inputs give the same
+  partition.
+- **Tie-break in contig deduplication.** When two bins have the same SCG
+  score, the bin with the smaller current total length claims its contigs
+  first; equal score and length keep the sorted filename order.
+- **Distribution.** `conda install -c csbhzou -c conda-forge -c bioconda
+  "completebin=1.2.3.7=py_1"` is the supported install path, with 13 conda
+  dependencies (`python >=3.9,<3.10` plus 12 exact pins) and the companion
+  `completebin-pip-deps` command for the five pip-side packages. `py_1` fixes
+  `py_0`'s `python ==3.9.25` pin, which only Anaconda's `defaults` channel
+  could satisfy (issue #1). The reference database is unchanged
+  (`CompleteBin-DB-v1.2.3.6`).
 
 ---
 

@@ -119,7 +119,8 @@ def second_cluster(
     leiden_seed: int = 42,
 ):
     logger.info(f"--> Start to re-cluster with {num_workers} num_workers.")
-    cluster_files = os.listdir(cluster_folder)
+    # Sort before shuffling so the seeded permutation does not depend on os.listdir order.
+    cluster_files = sorted(os.listdir(cluster_folder))
     shuffle(cluster_files)
     tname2markerset = readMarkerSets(ms_path)
     p_list = []

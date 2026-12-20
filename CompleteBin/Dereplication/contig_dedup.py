@@ -9,7 +9,9 @@ Algorithm
 Each round:
   1. Score every active bin from its **current** contig set (recompute SCG
      comp/cont via ``determine_domain``, score via ``getScore``).
-  2. The highest-scoring bin "claims" all its currently held contigs.
+  2. The highest-scoring bin "claims" all its currently held contigs;
+     score ties pick the smaller bin by current total length (equal
+     lengths keep the sorted filename order).
   3. Those contigs are removed from every other active bin.
   4. Empty bins are dropped.  The winner is removed from the active set.
   5. Repeat until no active bins remain.
@@ -111,7 +113,9 @@ def _resolve_duplicates_scg_disjoint(
       1. Recompute SCG comp/cont for every active bin from its CURRENT
          contig set (calling ``determine_domain``).
       2. Score each bin via ``getScore``.
-      3. The highest-scoring bin claims **all** its contigs.
+      3. The highest-scoring bin claims **all** its contigs.  Score ties pick
+         the smaller bin by current total length (equal lengths keep the
+         sorted filename order).
       4. Those contigs are removed from every other active bin.
       5. Empty bins are dropped; the winner leaves the active set.
 
@@ -135,6 +139,7 @@ def _resolve_duplicates_scg_disjoint(
         best_bin = None
         best_score = -float("inf")
         best_contigs = None
+        best_length = float("inf")
 
         for bf, live in active.items():
             if not live:
@@ -145,10 +150,12 @@ def _resolve_duplicates_scg_disjoint(
             )
             state = _classify_state(comp, cont)
             score = getScore((comp, cont, state))
-            if score > best_score:
+            total_len = sum(len(bin_data[bf][c]) for c in live)
+            if score > best_score or (score == best_score and total_len < best_length):
                 best_score = score
                 best_bin = bf
                 best_contigs = live
+                best_length = total_len
 
         if best_bin is None:
             break
