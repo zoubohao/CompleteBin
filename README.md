@@ -5,8 +5,9 @@ file and one or more coordinate-sorted BAM files. It combines coverage and
 k-mer features with a pretrained sequence model, dynamic contrastive learning,
 and Leiden clustering, then polishes, dereplicates, and exports the final bins.
 
-The method is described in *Dynamic Contrastive Learning with Pretrained Deep
-Language Model Enhances Metagenome Binning for Contigs*.
+The method is described in *CompleteBin: A transformer-based framework unlocks
+microbial dark matter through improved short contig binning*
+([bioRxiv, doi:10.1101/2025.04.20.649691](https://doi.org/10.1101/2025.04.20.649691)).
 
 - **Version:** 1.2.3.7
 - **Python:** 3.9 or newer
@@ -400,10 +401,27 @@ The docstring covers the full parameter set, including the split-workflow
 
 ## Citation
 
-If CompleteBin contributes to your work, please cite:
+> Zou B, Zhang Z, Wang X, Tao R, Gu N, Kristiansen K, Li S, Han M, Zhang L.
+> CompleteBin: A transformer-based framework unlocks microbial dark matter
+> through improved short contig binning. *bioRxiv* 2025.04.20.649691 (2025).
+> https://doi.org/10.1101/2025.04.20.649691
 
-> Dynamic Contrastive Learning with Pretrained Deep Language Model Enhances
-> Metagenome Binning for Contigs.
+```bibtex
+@article{Zou2025CompleteBin,
+  author  = {Zou, Bohao and Zhang, Zhenmiao and Wang, Xiaohan and Tao, Rong and
+             Gu, Nianzhen and Kristiansen, Karsten and Li, ShuaiCheng and
+             Han, Mo and Zhang, Lu},
+  title   = {CompleteBin: A transformer-based framework unlocks microbial dark
+             matter through improved short contig binning},
+  journal = {bioRxiv},
+  year    = {2025},
+  doi     = {10.1101/2025.04.20.649691},
+  url     = {https://doi.org/10.1101/2025.04.20.649691}
+}
+```
+
+This is a preprint; the citation will be updated when the peer-reviewed
+version is published.
 
 ---
 
