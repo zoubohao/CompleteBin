@@ -427,4 +427,4 @@ version is published.
 
 ## License
 
-MIT. See `LICENSE`.
+MIT + NO CLAUDE License (MITNC-1.0). See `LICENSE`.
