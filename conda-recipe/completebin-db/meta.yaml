@@ -1,0 +1,46 @@
+{% set version = "1.2.3.6" %}
+
+package:
+  name: completebin-db
+  version: {{ version }}
+
+source:
+  url: <DATABASE-URL>/completebin-db-v{{ version }}.tar.gz
+  sha256: 193a0c123b60fccbb48fad133e7994b7f01f85af735b191e2ccb7802794256a4
+  # While testing locally, replace the two lines above with:
+  #   path: ../../..   # directory that contains CompleteBin-DB-v1.2.3.6/
+  # and adapt build.sh accordingly.
+
+build:
+  noarch: generic
+  number: 0
+  script: bash build.sh
+
+requirements:
+  run: []
+
+test:
+  commands:
+    - test -f ${PREFIX}/share/completebin-db/CheckPoint/pretrain_weight_ep127.pth
+    - test -f ${PREFIX}/share/completebin-db/HMM/40_marker.hmm
+    - test -f ${PREFIX}/share/completebin-db/data/markersets.ms
+    - test -f ${PREFIX}/etc/conda/activate.d/completebin-db.sh
+
+about:
+  home: https://pypi.org/project/completebin/
+  license: MIT
+  summary: Reference database for CompleteBin (marker sets, HMMs, pretrained weights)
+  description: |
+    Marker gene sets, Pfam alignments, HMM models and the epoch-127 pretrained
+    weights used by CompleteBin. Files are installed under
+    $PREFIX/share/completebin-db, and an activate.d hook exports
+    CompleteBin_DB=$CONDA_PREFIX/share/completebin-db so the pipeline finds the
+    database without extra configuration.
+
+    Note: this package is about 330 MB. If the target channel limits large
+    artifacts, publish the database as a release asset instead and install it
+    manually; the README documents that route.
+
+extra:
+  recipe-maintainers:
+    - csbhzou

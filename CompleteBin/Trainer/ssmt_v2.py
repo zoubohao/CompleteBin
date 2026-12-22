@@ -53,7 +53,7 @@ class SelfSupervisedMethodsTrainer(object):
         use_pretrained: bool = True,
         multik_tokens: int = 10,
         cpu_dataloader_workers: int = 16,
-        seed_dataloader_workers: bool = False,
+        seed_dataloader_workers: bool = True,
     ) -> None:
         self.multik_tokens = int(multik_tokens)
         self.emb_output_folder = emb_output_folder

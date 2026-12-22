@@ -25,7 +25,7 @@ CompleteBin is published on **anaconda.org as `csbhzou/completebin`**, so a sing
 ```bash
 conda create -n completebin \
   -c csbhzou -c conda-forge -c bioconda \
-  "completebin=1.2.3.7=py_1"
+  "completebin=1.2.3.7=py_2"
 
 conda activate completebin      # required: the launcher resolves "python" from PATH
 completebin --version           # CompleteBin v1.2.3.7
@@ -34,12 +34,14 @@ completebin --version           # CompleteBin v1.2.3.7
 To add it to an environment you already use, replace the first command with:
 
 ```bash
-conda install -c csbhzou -c conda-forge -c bioconda "completebin=1.2.3.7=py_1"
+conda install -c csbhzou -c conda-forge -c bioconda "completebin=1.2.3.7=py_2"
 ```
 
-`"completebin=1.2.3.7=py_1"` pins both the version and the build, which is what
-makes the install reproducible. Drop the `=py_1` suffix to let conda take the
-newest build of 1.2.3.7 instead.
+`"completebin=1.2.3.7=py_2"` pins both the version and the build, which is what
+makes the install reproducible. Drop the `=py_2` suffix to let conda take the
+newest build of 1.2.3.7 instead. `py_2` is the current build of 1.2.3.7 (build 2)
+and carries the SCG tie-rule and deduplication fixes described under
+*What's new*; earlier builds `py_0` and `py_1` remain available.
 
 The package requires `python >=3.9,<3.10` (a range, not an exact python pin), so
 the three channels above are enough: the `defaults` channel is not needed.
@@ -269,7 +271,7 @@ interchangeable.
 | `--leiden-mode` | `fast` | `fast` uses adaptive early stopping; `accurate` converges fully. |
 | `--leiden-seed` | `42` | Random seed for the Leiden optimiser. Independent of the training seed, which is fixed at 2048. |
 | `--ensemble-clustering` | `true` | `true` (default) runs the original chain: round-1 grid, round-2 SCG re-clustering, Galah consensus, contig deduplication, round-3 k-means. `false` switches to the improved single-partition scheme (one partition chosen from the round-1 grid, coarse + fine filtering, k-means on the discarded contigs). |
-| `--reuse` | `false` | Post-Galah deduplication strategy (ensemble scheme only). `false` (default) uses `contig_level_dedup`, so each contig belongs to at most one bin; `true` runs `post_galah_dedup`, which only removes redundant low-completeness containment duplicates, so contigs may still be shared across bins. |
+| `--reuse` | `false` | Post-Galah deduplication strategy (ensemble scheme only). `false` (default) uses `contig_level_dedup`, so each contig belongs to at most one bin; `true` runs `post_galah_dedup`, which considers all bins (`completeness <= 100%`, length >= 0 bp), merges bins with skani mutual containment >= 97.8%, keeps the best by the shared tie rule and rewrites `MetaInfo.tsv`; contigs may still be shared across bins. |
 | `--multik-tokens` | `10` | Token layout of the contrastive model: `9` is the original 9-token layout; `10` (default) uses three whole-contig tokens (k=4/3/5), six segment tokens (k=4 and k=3 per segment) and the taxon token; `14` additionally adds three segment k=5 tokens and one pure-coverage token. |
 | `--cpu-dataloader-workers` | `16` | DataLoader worker processes for CPU training. `0` keeps the previous behaviour of loading batches in the main process. |
 | `--step-num` | all stages | Run only stage `1`, `2`, or `3`. |
@@ -353,22 +355,46 @@ The docstring covers the full parameter set, including the split-workflow
   the previous single-process loading.
 - **Deduplication switch (`--reuse`, default `false`).** `false` uses
   `contig_level_dedup`, so each contig belongs to at most one bin; `true` runs
-  `post_galah_dedup`, which only removes redundant low-completeness containment
-  duplicates (contigs may still be shared across bins).
+  `post_galah_dedup`, which considers all bins (`completeness <= 100%`,
+  length >= 0 bp), merges bins with skani mutual containment >= 97.8% and
+  rewrites `MetaInfo.tsv` (contigs may still be shared across bins).
 - **Deterministic ordering.** The `os.listdir` calls that feed clustering and
   dereplication output are sorted before use (the round-2 method list is
   sorted before it is shuffled), so the same seed and inputs give the same
-  partition.
-- **Tie-break in contig deduplication.** When two bins have the same SCG
-  score, the bin with the smaller current total length claims its contigs
-  first; equal score and length keep the sorted filename order.
+  partition. In build `py_2`, `run_galah` additionally writes the Galah
+  candidate list in natural order (`CompleteBin_selected_2.fasta` before
+  `CompleteBin_selected_10.fasta`), overwrites `files_path.txt` instead of
+  appending, checks Galah's exit status and re-runs when `clusters.tsv` is
+  missing or empty. Galah's `clusters.tsv` row order (and therefore the
+  `CompleteBin_i` numbering) may still differ between runs, but group
+  membership, tie-breaks and the final partition reproduce across filesystems.
+- **SCG tie rule (`py_2`).** Ties are broken by `score -> effective
+  contamination (cont < 1% treated as 0) -> completeness -> total size
+  (shorter first) -> N50 (larger first) -> path`. The SHA1 metadata hash and
+  the old `(score, path)` fallback are gone; missing `size`/`N50` metadata is
+  an error. `getScore` itself is unchanged. The rule is shared by the Galah
+  representative choice, `contig_level_dedup` (with natural filename
+  fallback) and `post_galah_dedup`; `prefer_longer` keeps its evidence checks
+  and tries longer candidates first, then higher N50.
+- **`post_galah_dedup` fixes (`py_2`).** With `--reuse true` all bins now
+  participate (`completeness = 100`, `mag_length_threshold = 0`); deleted bins
+  are removed from `MetaInfo.tsv`, which is rewritten to match the remaining
+  FASTAs; skani failures raise instead of silently skipping deduplication; and
+  the documentation uses the code's 97.8% containment threshold.
+- **Validation (`py_2`).** On CAMI2 marine samples 7-9 (stage 3 only, Leiden
+  seed 42, cached 1.2.3.7 embeddings, no retraining): 133 NC and 214 MQ bins
+  (vs 130/206 for the 1.2.3.7 path-rule baseline), F1 mean 0.4929. The
+  default-path result equals the previous 1.2.3.7 build's 133/214, and two
+  sample-7 runs on NFS and tmpfs match in group membership and final
+  partition. This is a single-seed result.
 - **Distribution.** `conda install -c csbhzou -c conda-forge -c bioconda
-  "completebin=1.2.3.7=py_1"` is the supported install path, with 13 conda
+  "completebin=1.2.3.7=py_2"` is the supported install path, with 13 conda
   dependencies (`python >=3.9,<3.10` plus 12 exact pins) and the companion
-  `completebin-pip-deps` command for the five pip-side packages. `py_1` fixes
-  `py_0`'s `python ==3.9.25` pin, which only Anaconda's `defaults` channel
-  could satisfy (issue #1). The reference database is unchanged
-  (`CompleteBin-DB-v1.2.3.6`).
+  `completebin-pip-deps` command for the five pip-side packages. `py_2` is
+  build 2 of 1.2.3.7: `py_0` pinned `python ==3.9.25` (only available from
+  Anaconda's `defaults` channel, issue #1), `py_1` relaxed it to
+  `>=3.9,<3.10`, and `py_2` adds the SCG tie rule and deduplication fixes.
+  The reference database is unchanged (`CompleteBin-DB-v1.2.3.6`).
 
 ---
 

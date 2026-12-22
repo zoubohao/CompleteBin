@@ -10,8 +10,11 @@ Each round:
   1. Score every active bin from its **current** contig set (recompute SCG
      comp/cont via ``determine_domain``, score via ``getScore``).
   2. The highest-scoring bin "claims" all its currently held contigs;
-     score ties pick the smaller bin by current total length (equal
-     lengths keep the sorted filename order).
+     ties follow the shared tie rule:
+     score -> effective contamination (cont < 1% treated as 0) ->
+     completeness -> current total length (shorter first) -> current N50
+     (larger first) -> natural filename (earlier natural name wins:
+     CompleteBin_2 before CompleteBin_10).
   3. Those contigs are removed from every other active bin.
   4. Empty bins are dropped.  The winner is removed from the active set.
   5. Repeat until no active bins remain.
@@ -41,6 +44,12 @@ from typing import Dict, List, Set, Tuple
 
 from CompleteBin.Cluster.sec_cluster_utils import determine_domain
 from CompleteBin.Dereplication.galah_utils import getScore
+from CompleteBin.Dereplication.ordering import (
+    natural_bin_name,
+    natural_tiebreak_name,
+    n50_from_lengths,
+    tie_order_key,
+)
 from CompleteBin.IO import readFasta, writeFasta
 from CompleteBin.logger import get_logger
 
@@ -54,7 +63,7 @@ logger = get_logger()
 def _scan_bins(bin_output_folder: str) -> Dict[str, Dict[str, str]]:
     """Read all ``CompleteBin_*.fasta`` files from *bin_output_folder*."""
     bin_data = {}
-    for fname in sorted(os.listdir(bin_output_folder)):
+    for fname in sorted(os.listdir(bin_output_folder), key=natural_bin_name):
         if fname.startswith("CompleteBin_") and fname.endswith(".fasta"):
             fpath = os.path.join(bin_output_folder, fname)
             name2seq = readFasta(fpath)
@@ -113,9 +122,10 @@ def _resolve_duplicates_scg_disjoint(
       1. Recompute SCG comp/cont for every active bin from its CURRENT
          contig set (calling ``determine_domain``).
       2. Score each bin via ``getScore``.
-      3. The highest-scoring bin claims **all** its contigs.  Score ties pick
-         the smaller bin by current total length (equal lengths keep the
-         sorted filename order).
+      3. The highest-scoring bin claims **all** its contigs.  Ties follow
+         the shared rule: score -> effective contamination (cont < 1% treated
+         as 0) -> completeness -> current total length (shorter first) ->
+         current N50 (larger first) -> natural filename fallback.
       4. Those contigs are removed from every other active bin.
       5. Empty bins are dropped; the winner leaves the active set.
 
@@ -135,11 +145,10 @@ def _resolve_duplicates_scg_disjoint(
     while active:
         round_no += 1
 
-        # ---- Score every active bin ----
+        # ---- Score every active bin (shared tie rule) ----
         best_bin = None
-        best_score = -float("inf")
+        best_key = None
         best_contigs = None
-        best_length = float("inf")
 
         for bf, live in active.items():
             if not live:
@@ -150,12 +159,15 @@ def _resolve_duplicates_scg_disjoint(
             )
             state = _classify_state(comp, cont)
             score = getScore((comp, cont, state))
-            total_len = sum(len(bin_data[bf][c]) for c in live)
-            if score > best_score or (score == best_score and total_len < best_length):
-                best_score = score
+            live_lengths = [len(bin_data[bf][c]) for c in live]
+            total_len = sum(live_lengths)
+            n50 = n50_from_lengths(live_lengths)
+            key = tie_order_key(score, comp, cont, total_len, n50,
+                                natural_tiebreak_name(bf))
+            if best_key is None or key > best_key:
+                best_key = key
                 best_bin = bf
                 best_contigs = live
-                best_length = total_len
 
         if best_bin is None:
             break
@@ -212,7 +224,8 @@ def _reevaluate_and_rewrite(
     final_bins = []
     n_removed_small = 0
 
-    for bin_fname, name2seq in sorted(updated_bins.items()):
+    for bin_fname, name2seq in sorted(updated_bins.items(),
+                                      key=lambda kv: natural_bin_name(kv[0])):
         total_len = sum(len(seq) for seq in name2seq.values())
         if total_len < mag_length_threshold:
             fpath = os.path.join(bin_output_folder, bin_fname)

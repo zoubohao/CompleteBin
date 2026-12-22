@@ -6,6 +6,7 @@ diagnostic only and never veto selection.
 """
 import numpy as np
 from CompleteBin.IO import readFasta
+from CompleteBin.Dereplication.ordering import tie_order_key
 
 
 def _lookup(mapping, name):
@@ -52,6 +53,27 @@ def _coverage_vector_support(coverage, core_weights):
 PLANT_MAX_CONTIGS_GE_768 = 80317
 TIED_POLICY_MIN_CONTIG_LENGTH = 768
 
+TIE_RULE_LABEL = "small_cont1_n50"
+
+
+def _anchor_key(item):
+    """Sort key for the default (unreplaced) representative of a Galah group.
+
+    Hardcoded tie rule:
+        score desc -> effective contamination asc -> completeness desc
+        -> total size asc -> N50 desc -> path (last-resort deterministic fallback).
+    Effective contamination treats contamination below 1% as 0.  Missing
+    (size, N50) metadata raises ValueError: it means the candidate list and
+    the quality table are inconsistent, so the run must stop rather than fall
+    back to an old rule.
+    """
+    if len(item) < 7 or item[5] is None or item[6] is None:
+        name = item[2] if len(item) > 2 else repr(item)
+        raise ValueError(
+            f"missing quality metadata (size/N50) for candidate {name!r}")
+    return tie_order_key(item[3], item[1][0], item[1][1],
+                         item[5], item[6], item[2])
+
 
 def should_prefer_longer_representative(num_bam_files, num_contigs_ge_768):
     """Enable for multiple BAMs OR inputs strictly smaller than Plant's max.
@@ -64,12 +86,30 @@ def should_prefer_longer_representative(num_bam_files, num_contigs_ge_768):
     return num_bam_files > 1 or num_contigs_ge_768 <= PLANT_MAX_CONTIGS_GE_768
 
 
-def select_tied_representative(items, embeddings=None, coverage=None, prefer_longer=True):
-    """Items retain galah_utils' (name, quality, path, score, quality) shape."""
-    anchor = max(items, key=lambda x: (x[3], x[2]))
+def select_tied_representative(items, embeddings=None, coverage=None,
+                               prefer_longer=True):
+    """Items retain galah_utils' (name, quality, path, score, quality) shape.
+
+    galah_utils appends (size, n50) at positions 5 and 6 so the tie rule can
+    rank by total length and N50 without re-reading FASTAs.  The tie rule is
+    hardcoded: score desc -> effective contamination asc (cont < 1% treated as
+    0) -> completeness desc -> total size asc -> N50 desc -> path.  Any
+    candidate without size/N50 metadata raises ValueError.
+    """
+    if not items:
+        raise ValueError("empty candidate list")
+    missing = [x[2] if len(x) > 2 else repr(x) for x in items
+               if len(x) < 7 or x[5] is None or x[6] is None]
+    if missing:
+        raise ValueError(
+            f"missing quality metadata (size/N50) for {len(missing)} "
+            f"candidate(s): {missing[:5]}")
+    anchor = max(items, key=_anchor_key)
     top = [x for x in items if x[3] == anchor[3]]
     record = dict(original=anchor[2], selected=anchor[2], score=float(anchor[3]),
-                  tied=len(top), attempts=[])
+                  tied=len(top), attempts=[], tie_rule=TIE_RULE_LABEL,
+                  anchor_quality=list(anchor[1][:2]),
+                  anchor_size=anchor[5], anchor_n50=anchor[6])
     if not prefer_longer:
         record['replacement_disabled'] = True
         return anchor, record
@@ -81,7 +121,10 @@ def select_tied_representative(items, embeddings=None, coverage=None, prefer_lon
     anchor_length = lengths[anchor[2]]
     if not anchor_length:
         return anchor, record
-    for candidate in sorted(top, key=lambda x: (lengths[x[2]], x[2]), reverse=True):
+    def _candidate_key(x):
+        # Longer first; for equal length, higher N50 first; then path.
+        return (lengths[x[2]], x[6], x[2])
+    for candidate in sorted(top, key=_candidate_key, reverse=True):
         if lengths[candidate[2]] <= anchor_length:
             break
         seq = sequences[candidate[2]]

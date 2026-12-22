@@ -1,0 +1,101 @@
+{% set version = "1.2.3.7" %}
+
+package:
+  name: completebin
+  version: {{ version }}
+
+source:
+  # Build from the sdist that is uploaded to PyPI, so the conda package and the
+  # PyPI package are guaranteed to contain identical code.
+  url: https://files.pythonhosted.org/packages/source/c/completebin/completebin-{{ version }}.tar.gz
+  sha256: c0649da9a1303f9a9f02ef2da118788a3cc0e9531d73cd7af6043b8a8b7e7a4c
+  # While testing locally, replace the two lines above with:
+  #   path: ../..
+
+build:
+  noarch: python
+  number: 2
+  script: {{ PYTHON }} -m pip install . --no-deps --no-build-isolation -vv
+  entry_points:
+    - completebin = CompleteBin.cli:main
+    - completebin-pip-deps = CompleteBin.pip_deps:main
+
+requirements:
+  host:
+    - python >=3.9,<3.10
+    - pip
+    - setuptools >=64
+    - wheel
+  run:
+    # Only the packages conda can satisfy for python 3.9. Everything except
+    # python is pinned exactly; the pip half is installed by
+    # `completebin-pip-deps`.
+    #
+    # Why the split: there is no conda build for python 3.9 of pytorch 2.8.0,
+    # python-igraph 1.0.0, leidenalg 0.12.0, psutil 7.2.2 or faiss-cpu 1.8.0
+    # (conda-forge ships py>=3.10 for those). Declaring them here makes the
+    # package unsolvable, which is what the 1.2.3.6-py_0 build did.
+    #
+    # "==" rather than ">=" is deliberate: a newer numpy or scipy conflicts with
+    # the compiled extensions built against the older ABI, or changes numerics.
+    #
+    # python is a range, not an exact pin: 3.9.25 exists only in Anaconda's
+    # defaults channel (conda-forge's 3.9 series tops out at 3.9.23, and
+    # 3.9.23 needs libzlib>=1.3.1 while dashing 0.4.0 requires zlib<1.3), so
+    # `==3.9.25` makes the package unsolvable without `defaults`. `>=3.9,<3.10`
+    # lets the solver pick a working 3.9 build (3.9.19 at time of writing)
+    # from conda-forge alone. See issue #1.
+    - python >=3.9,<3.10
+    - numpy ==1.23.5
+    - scipy ==1.8.0
+    - scikit-learn ==0.23.2
+    - pysam ==0.22.1
+    - hnswlib ==0.8.0
+    - tqdm ==4.67.1
+    # External programs called as subprocesses, all from bioconda.
+    - prodigal ==2.6.3
+    - hmmer ==3.1b2
+    - fraggenescan ==1.32
+    - galah ==0.4.1
+    - skani ==0.3.2
+    - pip
+
+test:
+  imports:
+    - CompleteBin
+    - CompleteBin.cli
+    - CompleteBin.Binning_steps
+  commands:
+    - completebin --version
+    - completebin --help
+    - completebin-pip-deps --help || true
+
+about:
+  home: https://pypi.org/project/completebin/
+  license: MIT
+  license_file: LICENSE
+  summary: Metagenomic binning of contigs with dynamic contrastive learning
+  description: |
+    CompleteBin recovers metagenome-assembled genomes (MAGs) from a contig FASTA
+    and one or more coordinate-sorted BAM files. It combines coverage and k-mer
+    features with a pretrained sequence model, dynamic contrastive learning and
+    Leiden clustering, then polishes, dereplicates and exports the final bins.
+
+    The reference database is distributed separately as the `completebin-db`
+    package, which installs it under $CONDA_PREFIX/share/completebin-db and
+    exports CompleteBin_DB when the environment is activated.
+
+extra:
+  notes: |
+    CompleteBin's validated environment is hybrid: conda supplies the
+    interpreter, NumPy/SciPy/scikit-learn, pysam, hnswlib, tqdm and the five
+    bioinformatics programs, while PyTorch and the graph libraries come from
+    pip. After installing this package run:
+
+        completebin-pip-deps
+
+    to install torch==2.8.0, python-igraph==1.0.0, leidenalg==0.12.0,
+    psutil==7.2.2 and faiss-cpu==1.8.0 at their pinned versions. The reference
+    database is a separate 322 MB download; see the README.
+  recipe-maintainers:
+    - csbhzou

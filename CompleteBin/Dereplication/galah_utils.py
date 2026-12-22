@@ -2,11 +2,13 @@ import math
 import json
 import os
 import re
+import subprocess
 from shutil import copy
 from typing import Dict, List, Tuple
 
 
 from CompleteBin.IO import readFasta, readGalahClusterTSV, readMarkerSets, readMetaInfo
+from CompleteBin.Dereplication.ordering import natural_bin_name
 from CompleteBin.logger import get_logger
 
 
@@ -433,6 +435,40 @@ def getScore(
     return score
 
 
+def _galah_output_ready(galah_tsv: str) -> bool:
+    """A Galah output is reusable only if it exists and is non-empty."""
+    return os.path.exists(galah_tsv) and os.path.getsize(galah_tsv) > 0
+
+
+def _write_galah_input_list(files_path, temp_flspp_bin_output, ensemble_list,
+                            bin_suffix):
+    """Write Galah's FASTA list deterministically and return candidate count.
+
+    The list is overwritten (not appended), and file names inside each method
+    folder are sorted naturally (``CompleteBin_selected_2.fasta`` before
+    ``CompleteBin_selected_10.fasta``) so Galah receives the same input order
+    regardless of the filesystem's directory iteration order.
+    """
+    count = 0
+    with open(files_path, "w") as wh:
+        for item in ensemble_list:
+            cur_method_name = item[0]
+            cur_method_bin_folder = os.path.join(temp_flspp_bin_output,
+                                                 cur_method_name)
+            for file_name in sorted(os.listdir(cur_method_bin_folder),
+                                    key=natural_bin_name):
+                _, suffix = os.path.splitext(file_name)
+                if suffix[1:] != bin_suffix:
+                    continue
+                wh.write(os.path.join(cur_method_bin_folder, file_name) + "\n")
+                count += 1
+    if count == 0:
+        raise RuntimeError(
+            f"no '*{bin_suffix}' candidate files found under "
+            f"{temp_flspp_bin_output}; Galah input list would be empty")
+    return count
+
+
 def run_galah(
     galah_out_folder: str,
     temp_flspp_bin_output: str,
@@ -443,19 +479,40 @@ def run_galah(
     if not os.path.exists(galah_out_folder):
         os.mkdir(galah_out_folder)
     cur_out_files_txt = os.path.join(galah_out_folder, "files_path.txt")
-    with open(cur_out_files_txt, "a") as wh:
-        for i, item in enumerate(ensemble_list):
-            cur_method_name = item[0]
-            cur_method_bin_folder = os.path.join(temp_flspp_bin_output, cur_method_name)
-            for j, file_name, in enumerate(os.listdir(cur_method_bin_folder)):
-                _, suffix = os.path.splitext(file_name)
-                if suffix[1:] != bin_suffix:
-                    continue
-                wh.write(os.path.join(cur_method_bin_folder, file_name) + "\n")
-    cmd = f"galah cluster --ani 95 --precluster-ani 90 --precluster-method skani " + \
-        f" --genome-fasta-list {cur_out_files_txt} --output-cluster-definition {os.path.join(galah_out_folder, 'clusters.tsv')} " + \
-        f" -t {cpu_num}"
-    os.system(cmd)
+    n_candidates = _write_galah_input_list(
+        cur_out_files_txt, temp_flspp_bin_output, ensemble_list, bin_suffix)
+    clusters_tsv = os.path.join(galah_out_folder, "clusters.tsv")
+    logger.info("--> Galah input list: %d candidates -> %s",
+                n_candidates, cur_out_files_txt)
+    cmd = ["galah", "cluster", "--ani", "95", "--precluster-ani", "90",
+           "--precluster-method", "skani",
+           "--genome-fasta-list", cur_out_files_txt,
+           "--output-cluster-definition", clusters_tsv,
+           "-t", str(cpu_num)]
+    subprocess.run(cmd, check=True)
+    if not _galah_output_ready(clusters_tsv):
+        raise RuntimeError(
+            f"Galah finished but output {clusters_tsv!r} is missing or empty")
+
+
+def _read_quality_metadata(quality_tsv_path):
+    """Read (n50, size) per bin from quality_record_leiden.tsv.
+
+    change_name writes: name, comp, cont, n50(log), size(total bp).
+    Returns {basename: (n50, size)}; malformed rows are skipped (a candidate
+    missing from the returned mapping is treated as an error by the caller).
+    """
+    details = {}
+    with open(quality_tsv_path, "r", encoding="utf-8") as rh:
+        for line in rh:
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) < 5:
+                continue
+            try:
+                details[parts[0]] = (float(parts[3]), float(parts[4]))
+            except ValueError:
+                continue
+    return details
 
 
 def collect_galah_result_with_SCGs(
@@ -469,23 +526,37 @@ def collect_galah_result_with_SCGs(
     collect = {}
     clu_res_info = readGalahClusterTSV(galah_tsv_path)
     scg_meta_info = readMetaInfo(scg_quality_report_path)[0]
+    quality_details = _read_quality_metadata(scg_quality_report_path)
+    candidate_names = {os.path.split(v)[-1]
+                       for vals in clu_res_info.values() for v in vals}
+    missing_metadata = sorted(n for n in candidate_names
+                              if n not in quality_details)
+    if missing_metadata:
+        raise RuntimeError(
+            f"quality table {scg_quality_report_path} is missing size/N50 "
+            f"metadata for {len(missing_metadata)} candidate(s), "
+            f"e.g. {missing_metadata[:5]}")
+    logger.info("--> Tied representative rule: small_cont1_n50 (hardcoded: "
+                "score -> -cont_eff -> comp -> -size -> N50 -> path; "
+                "cont < 1% treated as 0; "
+                f"candidates with metadata: {len(candidate_names)})")
     wh = open(os.path.join(output_folder, "MetaInfo.tsv"), "w")
     # n: name, q: quality, v: path of file
     for c, vals in clu_res_info.items():
         for v in vals:
             n = os.path.split(v)[-1]
             q_scg = scg_meta_info[n]
-            if c not in collect:
-                collect[c] = [(n, q_scg, v, getScore(q_scg), q_scg)]
-            else:
-                collect[c].append((n, q_scg, v, getScore(q_scg), q_scg))
+            n50, size = quality_details[n]
+            entry = (n, q_scg, v, getScore(q_scg), q_scg, size, n50)
+            collect.setdefault(c, []).append(entry)
     from CompleteBin.Dereplication.tied_representative import select_tied_representative
     res = []
     audit_path = os.path.join(output_folder, "representative_selection.jsonl")
     with open(audit_path, "w") as audit:
         for group_id, q_l in collect.items():
             winner, record = select_tied_representative(
-                q_l, embeddings=embeddings, coverage=coverage, prefer_longer=prefer_longer)
+                q_l, embeddings=embeddings, coverage=coverage,
+                prefer_longer=prefer_longer)
             record["group"] = group_id
             audit.write(json.dumps(record) + "\n")
             res.append(winner)
@@ -532,7 +603,10 @@ def process_galah_with_SCGs(
         os.mkdir(galah_out)
     # # Drep gather and filter results
     galah_tsv = os.path.join(galah_out, "clusters.tsv")
-    if os.path.exists(galah_tsv) is False:
+    if not _galah_output_ready(galah_tsv):
+        if os.path.exists(galah_tsv):
+            logger.warning("--> Removing empty/stale Galah output %s", galah_tsv)
+            os.remove(galah_tsv)
         run_galah(galah_out, temp_flspp_bin_output, ensemble_list, cpus, "fasta")
     if os.path.exists(outputBinFolder) is False:
         os.makedirs(outputBinFolder)
